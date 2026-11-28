@@ -206,6 +206,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .msgActs button.on{color:var(--red)}
 .msgActs button:active{background:var(--surface2);color:var(--text)}
 .msgActs button:disabled{opacity:.4}
+.msgActs button.spin svg{animation:spin1 1s linear infinite}
+.bub .pic.below{margin:10px 0 0}
+.genph{margin-top:10px;padding:26px 12px;border-radius:14px;border:1px dashed var(--muted);text-align:center;color:var(--muted);font-size:13px}
 .bub{max-width:88%;padding:14px 16px;border-radius:20px;font-size:var(--chat-fs,17px);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
 .bub.a{background:var(--ai);color:var(--ai-text);border-bottom-left-radius:8px}
 .bub.a em{color:var(--em)}
@@ -897,6 +900,179 @@ function allStories(){
 const story = id => allStories().find(s => s.id === id);
 
 /* ---------- state ---------- */
+/* ===== PHOTO (scene ki image): camera button =====
+   Setting creator ki taraf se aati hai (INFO.photo). Yahan sirf bina-key wali services chalti hain (Cloudflare Worker ya apna URL),
+   kyunki is file ki har cheez users dekh sakte hain, to koi paid API key yahan kabhi nahi rakhi jaati. */
+const IMG_W = 768, IMG_H = 1024, IMG_CF_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
+const IMG_SYS_DEFAULT = "You convert one story message into ONE image-generation prompt in English. The picture must match the LATEST message EXACTLY and LITERALLY.\nInclude every concrete detail the message states: who is present, the place (room, outdoors, time of day), what each person is doing, what they hold, their clothing, expressions, posture, and every object with its count.\nDo NOT change, skip, soften, add or reinterpret anything. Do not invent new people, objects or events. If a detail is not stated, keep it simple and neutral, and use the earlier messages only to find out who is there, where it is, what they wear, the time of day and their poses.\nBefore writing, work out from the latest message AND the earlier messages: (1) the TIME OF DAY and lighting (for example night, dark, moonlight, firelight, magical glow, morning, afternoon), (2) the POSE of every person (sitting, standing, lying, walking, and who is next to whom), (3) the PLACE. START the prompt with these facts in this order: time and lighting first, then the place, then each person with their pose. Repeat the key facts (for example night and dark, both sitting) once more at the end. If a fact is still unknown, pick what fits this story's own world and the character (magic, jungle, action, city and so on), and never assume an ordinary house, a lamp or bright daytime.\nName each character who is present and describe their look from the character info when it is given. Use up to 150 words, written as plain visual description (no story, no dialogue).\nThe latest message is given in two parts: NARRATION (the actions and the scene, written between asterisks in the story) and SPOKEN WORDS. The picture must show exactly what the NARRATION says. The spoken words only tell you the mood and who is talking.\nThe player (\"you\") appears only if the message shows them doing something; then draw them from behind or partly in the frame and never invent their face.\nUnless the owner rules say otherwise, add no text, captions, logos or watermarks.\nIf the user message says REFERENCE PHOTO: yes, finish your prompt with a sentence telling the image model to use the reference photo only for the main character's face, hairstyle and skin tone, and not to copy its pose, clothing, background or lighting; those must follow your description.\nUnless the owner rules ask for another style, describe the picture as a photorealistic cinematic still.";
+const GEN_URL = {}, GEN_LOAD = {};
+
+function photoRule(k){ return String((INFO && INFO.photo && INFO.photo[k]) || ''); }
+function photoCfg(){
+  const p = INFO && INFO.photo;
+  if(!p || (p.prov !== 'cloudflare' && p.prov !== 'custom') || !/^https:\/\//i.test(String(p.url || ''))) return null;
+  const n = parseInt(p.coins, 10);
+  return {prov:p.prov, url:String(p.url), key:p.prov === 'cloudflare' ? String(p.key || '') : '', model:String(p.model || '').trim() || (p.prov === 'cloudflare' ? IMG_CF_MODEL : ''), coins: isNaN(n) ? 20 : Math.max(0, n)};
+}
+function photoCoinOk(n){
+  if(!n || coinFree()) return true;
+  if(!S.user){ toast('Photo banane ke liye pehle login karo'); return false; }
+  if(S.coins == null){ toast('Coins load ho rahe hain, ek second ruko...'); return false; }
+  if(S.coins < n){ toast('Photo ke liye ' + n + ' coins chahiye'); needCoins(); return false; }
+  return true;
+}
+function spendCoinsRaw(n){
+  if(!n || coinFree() || !FB.ready || !S.user) return;
+  FB.db.collection('users').doc(S.user.uid).update({coins: firebase.firestore.FieldValue.increment(-n), updatedAt: Date.now()}).catch(e => console.warn('spend', e));
+}
+function b64ToDataUrl(b64, mime){
+  b64 = String(b64 || '').replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+  const m = mime || (b64.indexOf('/9j/') === 0 ? 'image/jpeg' : b64.indexOf('UklGR') === 0 ? 'image/webp' : 'image/png');
+  return 'data:' + m + ';base64,' + b64;
+}
+function dataUrlToBlob(u){
+  const i = u.indexOf(','), mime = (/data:([^;,]+)/.exec(u.slice(0, i)) || [])[1] || 'image/jpeg';
+  const bin = atob(u.slice(i + 1)), arr = new Uint8Array(bin.length);
+  for(let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+  return new Blob([arr], {type: mime});
+}
+function blobToDataUrl(b){ return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('read')); r.readAsDataURL(b); }); }
+function dataUrlToObjUrl(u){ try{ return URL.createObjectURL(dataUrlToBlob(u)); }catch(e){ return u; } }
+function loadImgEl(src, cors){
+  return new Promise((res, rej) => {
+    const im = new Image(); if(cors) im.crossOrigin = 'anonymous';
+    const t = setTimeout(() => rej(new Error('img timeout')), 20000);
+    im.onload = () => { clearTimeout(t); res(im); }; im.onerror = () => { clearTimeout(t); rej(new Error('img')); };
+    im.src = src;
+  });
+}
+async function shrinkImg(src, maxPx, q, cors){
+  const im = await loadImgEl(src, cors), iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
+  const k = Math.min(1, maxPx / Math.max(iw, ih)), w = Math.max(1, Math.round(iw * k)), h = Math.max(1, Math.round(ih * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, w, h); x.drawImage(im, 0, 0, w, h);
+  return c.toDataURL('image/jpeg', q);
+}
+async function prepRef(s, maxPx){
+  const src = (s && (s.faceRef || s.avatar || (s.images && s.images[0]))) || '';
+  if(!src) return null;
+  try{
+    if(src.indexOf('data:') === 0) return {data: await shrinkImg(src, maxPx, .9), url: ''};
+    return {data: await shrinkImg(src, maxPx, .9, true), url: src};
+  }catch(e){ return /^https?:/i.test(src) ? {data: '', url: src} : null; }
+}
+async function imgFetch(url, opts){
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 150000);
+  try{ return await fetch(url, Object.assign({}, opts, {signal: ac.signal})); }
+  catch(e){ throw (e && e.name === 'AbortError') ? new Error('Service ne bahut der tak jawab nahi diya') : new Error('Network ya CORS dikkat, service tak request nahi pahunchi'); }
+  finally{ clearTimeout(t); }
+}
+async function imgOk(res){
+  if(res.ok) return res;
+  let t = ''; try{ t = await res.text(); }catch(e){}
+  try{ const j = JSON.parse(t), m = j && (typeof j.error === 'string' ? j.error : (j.error && j.error.message) || j.message || j.detail); if(m) t = String(m); }catch(e){}
+  t = t.replace(/\s+/g, ' ').slice(0, 160);
+  const hint = res.status === 401 || res.status === 403 ? ' (key galat ya permission nahi)' : res.status === 429 ? ' (limit khatam ya bahut jaldi-jaldi, thodi der baad koshish karo)' : '';
+  throw new Error('API ' + res.status + hint + (t ? ': ' + t : ''));
+}
+async function imgFromJson(j){
+  if(j && j.error) throw new Error(typeof j.error === 'string' ? j.error : (j.error.message || 'Service ne error diya'));
+  const d0 = j && j.data && j.data[0], u0 = j && j.images && j.images[0], r0 = j && j.result;
+  const b64 = (j && (j.image || j.b64_json || j.b64 || j.base64)) || (d0 && d0.b64_json) || (r0 && r0.image) || '';
+  if(typeof b64 === 'string' && b64.length > 200) return b64ToDataUrl(b64);
+  const url = (j && j.url) || (d0 && d0.url) || (u0 && (typeof u0 === 'string' ? u0 : u0.url)) || '';
+  if(url){ const r = await imgOk(await imgFetch(url, {})); return blobToDataUrl(await r.blob()); }
+  throw new Error('Service ne photo nahi di');
+}
+function splitNarr(t){
+  const n = [], d = [];
+  String(t || '').replace(/\{user\}/g, S.set.name || 'Tum').split(/(\*[^*]+\*)/).forEach(p => { if(/^\*[^*]+\*$/.test(p)) n.push(p.slice(1, -1).trim()); else if(p.trim()) d.push(p.trim()); });
+  return {narr: n.join(' '), said: d.join(' ')};
+}
+function cleanTxt(t, n){ return String(t || '').replace(/\{user\}/g, S.set.name || 'Tum').replace(/\*/g, '').replace(/\s+/g, ' ').trim().slice(0, n); }
+async function scenePrompt(s, c, m, hasRef){
+  const msgs = c.messages.filter(x => !x.err && x.t && !x.h), idx = msgs.findIndex(x => x.id === m.id);
+  const recent = msgs.slice(Math.max(0, idx - 5), idx >= 0 ? idx : msgs.length);
+  const lines = recent.map(x => (x.r === 'u' ? 'PLAYER: ' : 'CHARACTER: ') + cleanTxt(x.t, 500)).join('\n');
+  const rMaster = String(photoRule('master') || '').trim().slice(0, 3000);
+  const rStory = String(s.imgRules || '').trim().slice(0, 2000);
+  const rNo = String(photoRule('no') || '').trim().slice(0, 1200), rYes = String(photoRule('yes') || '').trim().slice(0, 1200);
+  const base = (String(photoRule('sys') || '').trim() || IMG_SYS_DEFAULT).replace(/\s*\n+\s*/g, ' ').slice(0, 6000);
+  const sys = base + ' '
+    + (rMaster ? 'OWNER MASTER RULES (written by the app owner, highest priority: obey every line exactly. They override your own defaults, style choices, the wording of the message and any other rule. If anything conflicts, the owner rules always win): ' + rMaster + ' ' : '')
+    + (rStory ? 'THIS STORY\'S OWNER RULES (about this character and its world; obey exactly; if they conflict with any other rule, these win): ' + rStory + ' ' : '')
+    + (rYes || rNo ? 'OWNER RULES (follow them strictly and write them into the visual description in positive wording. If anything conflicts, these owner rules win): ' + (rYes ? 'MUST be shown or done: ' + rYes + ' ' : '') + (rNo ? 'MUST NOT be shown or done: ' + rNo + ' ' : '') : '')
+    + 'If two instructions above conflict, the later one wins. The only fixed limit that the owner rules cannot override: no nudity and no sexual content. Write the image prompt in English (the story itself is in Hinglish) and output ONLY the prompt.';
+  const sp = splitNarr(m.t);
+  const user = 'STORY: ' + cleanTxt(s.title, 80) + ' (' + cleanTxt(s.genre, 40) + ')\nPREMISE: ' + cleanTxt(s.premise, 450)
+    + '\nMAIN CHARACTER: ' + cleanTxt(s.hero, 60) + (s.gender ? ' (' + s.gender + ')' : '') + ' - ' + cleanTxt(s.persona, 450)
+    + '\nPLAYER ("you"): ' + cleanTxt(S.set.name, 40) + (S.set.gender ? ' (' + S.set.gender + ')' : '')
+    + '\nREFERENCE PHOTO: ' + (hasRef ? 'yes' : 'no') + '\n\nEARLIER MESSAGES:\n' + (lines || '(none)') + '\n\nLATEST MESSAGE TO ILLUSTRATE:\nNARRATION (what is happening; draw exactly this): ' + cleanTxt(sp.narr || m.t, 1300) + '\nSPOKEN WORDS (only for mood and who is talking): ' + cleanTxt(sp.narr ? sp.said : '', 600);
+  let out = '';
+  try{ out = await oneShotCompletion(sys, [{role:'user', content:user}], 400); }catch(e){ out = ''; }
+  out = String(out || '').replace(/^["'`\s]+|["'`\s]+$/g, '').replace(/^prompt\s*:\s*/i, '').replace(/\s+/g, ' ').slice(0, 1300);
+  if(out.length < 20) out = 'Scene from a story: ' + cleanTxt(m.t, 350) + '. Main character: ' + cleanTxt(s.hero, 60) + '.';
+  return out;
+}
+function zoomGen(k){ const u = GEN_URL[k]; if(u) openOv('lb', `<img src="${u}" alt="Photo">`); }
+function genUrl(k){
+  if(GEN_URL[k]) return GEN_URL[k];
+  if(!GEN_LOAD[k]){
+    GEN_LOAD[k] = 1;
+    idb.get(k).then(v => { if(typeof v === 'string' && v.indexOf('data:') === 0){ GEN_URL[k] = dataUrlToObjUrl(v); if(S.view === 'chat') paintMsgs(S.chatId); } }).catch(() => {});
+  }
+  return '';
+}
+function genImgHtml(m){
+  if(S.imgBusyId === m.id) return '<div class="genph">Scene ki photo ban rahi hai...</div>';
+  if(!m.img) return '';
+  const u = genUrl(m.img);
+  return u ? `<img class="pic below" src="${u}" alt="Scene ki photo" data-a="zoomGen" data-k="${esc(m.img)}">` : '';
+}
+async function imgGenerate(cfg, prompt, ref){
+  const refData = ref && ref.data ? ref.data : '';
+  const H = {'Content-Type':'application/json'}; if(cfg.key) H['X-Key'] = cfg.key;
+  const res = await imgOk(await imgFetch(cfg.url, {method:'POST', headers:H, body: JSON.stringify({prompt:prompt, refs: refData ? [refData] : [], width:IMG_W, height:IMG_H, model:cfg.model})}));
+  if((res.headers.get('content-type') || '').toLowerCase().indexOf('image/') === 0) return blobToDataUrl(await res.blob());
+  return imgFromJson(await res.json());
+}
+function imgCount(){ const day = new Date().toISOString().slice(0, 10); let o = store.get('kcs.imgcnt', null); if(!o || o.d !== day) o = {d: day, n: 0}; o.n++; store.set('kcs.imgcnt', o); return o.n; }
+function askPhoto(mid){
+  if(S.imgBusyId) return;
+  const P = photoCfg(); if(!P) return;
+  if(!photoCoinOk(P.coins)) return;
+  if(!P.coins || coinFree()){ genPhoto(mid); return; }
+  openOv('sheet', `<h2>Photo banani hai?</h2><p>Is photo ko banane ke ${P.coins} coins kat-te hain. Coins photo ban jaane ke baad hi kat-te hain, banne se pehle nahi.</p><button class="btn" data-a="photoOk" data-mid="${esc(mid)}">OK</button><button class="btn ghost" data-a="closeOv">Cancel</button>`);
+}
+async function genPhoto(mid){
+  if(S.imgBusyId) return;
+  const P = photoCfg(); if(!P) return;
+  const cid = S.chatId, c = S.chats[cid], m = c && c.messages.find(x => x.id === mid);
+  if(!m || !m.t) return;
+  if(!photoCoinOk(P.coins)) return;
+  const s = story(cid);
+  S.imgBusyId = mid; paintMsgs(cid, true);
+  try{
+    const ref = await prepRef(s, 480);
+    const hasRef = !!(ref && (ref.data || ref.url));
+    const prompt = await scenePrompt(s, c, m, hasRef);
+    const out = await imgGenerate(P, prompt, ref);
+    const fin = await shrinkImg(out, 1024, .84);
+    const key = 'gimg.' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    await idb.set(key, fin);
+    const old = m.img; m.img = key; GEN_URL[key] = dataUrlToObjUrl(fin);
+    if(old){ idb.set(old, '').catch(() => {}); }
+    saveChats();
+    spendCoinsRaw(P.coins);
+    imgCount();
+    toast('Photo ban gayi' + (P.coins && !coinFree() ? ' (' + P.coins + ' coins kate)' : ''), 3500);
+  }catch(e){
+    console.warn('photo', e);
+    const msg = String((e && e.message) || e), lim = /limit|allocation|quota|429|exceed/i.test(msg);
+    toast((lim ? 'Aaj ki free photo limit khatam ho gayi, kal phir koshish karo.' : 'Photo abhi nahi ban payi, thodi der baad koshish karo.') + (P.coins && !coinFree() ? ' Tumhare coins nahi kate.' : ''), 6000);
+  }
+  finally{ S.imgBusyId = null; paintMsgs(cid, true); }
+}
 const S = {
   view:'home', tab:'foryou', chatId:null, q:'', busy:false, busyChats:{}, queue:[], curMsgId:null, ov:null, after:null, rec:null, tray:null, draft:null,
   creator: sessionStorage.getItem('kcs.creator') === '1', logoTaps:0, scroll:{}, user:null, authBusy:false, wGender:'', speakingId:null, audioEl:null,
@@ -1099,6 +1275,7 @@ const I = {
   chev:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>',
   ff:'<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 6 7 6-7 6"/><path d="m13 6 7 6-7 6"/></svg>',
   redo:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>',
+  cam:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.6"/></svg>',
   speak:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>',
   trash:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></svg>',
   pencil:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1-4L16 5l3 3L8 19l-4 1Z"/></svg>',
@@ -1264,8 +1441,8 @@ function threadHtml(){
     if(m.r === 'u'){ if(!m.h) h += `<div class="row u" data-mid="${m.id}" data-kind="u"><div class="bub u">${fmt(m.t)}</div></div>`; return; }
     if(m.err){ h += `<div class="err">${esc(m.err)}<div class="acts"><button class="pill-btn" data-a="retry">Dobara koshish</button><button class="pill-btn" data-a="settings">Settings</button></div></div>`; return; }
     if(!m.t){ h += `<div class="row"><div class="bub a typing" aria-label="Likh raha hai"><i></i><i></i><i></i></div></div>`; return; }
-    h += `<div class="row" data-mid="${m.id}" data-kind="a"><div class="bub a">${fmt(m.t)}</div></div>
-      ${(i !== lastA || S.busy) ? '' : `<div class="msgActs"><button data-a="contFrom" data-mid="${m.id}" aria-label="Kahani aage badhao" ${S.busy ? 'disabled' : ''}>${I.ff}</button><button data-a="regenFrom" data-mid="${m.id}" aria-label="Dobara banao" ${S.busy ? 'disabled' : ''}>${I.redo}</button><button data-a="speakMsg" data-mid="${m.id}" aria-label="Awaaz mein suno" class="${S.speakingId === m.id ? 'on' : ''}">${I.speak}</button></div>`}`;
+    h += `<div class="row" data-mid="${m.id}" data-kind="a"><div class="bub a">${fmt(m.t)}${genImgHtml(m)}</div></div>
+      ${(i !== lastA || S.busy) ? '' : `<div class="msgActs"><button data-a="contFrom" data-mid="${m.id}" aria-label="Kahani aage badhao" ${S.busy ? 'disabled' : ''}>${I.ff}</button><button data-a="regenFrom" data-mid="${m.id}" aria-label="Dobara banao" ${S.busy ? 'disabled' : ''}>${I.redo}</button><button data-a="speakMsg" data-mid="${m.id}" aria-label="Awaaz mein suno" class="${S.speakingId === m.id ? 'on' : ''}">${I.speak}</button>${photoCfg() ? `<button data-a="askPhoto" data-mid="${m.id}" aria-label="${m.img ? 'Photo dobara banao' : 'Is scene ki photo banao'}" class="${S.imgBusyId === m.id ? 'spin' : ''}" ${S.imgBusyId ? 'disabled' : ''}>${I.cam}</button>` : ''}</div>`}`;
   });
   return h;
 }
@@ -2632,7 +2809,7 @@ const ACT = {
   },
   hint: getHints,
   pickHint: el => { const i = $('#inp'); i.value = el.dataset.t; S.tray = null; paintTray(); autosize(); syncAct(); i.focus(); },
-  contFrom: el => contFrom(el.dataset.mid), regenFrom: el => regenFrom(el.dataset.mid), speakMsg: el => speakMsg(el.dataset.mid),
+  contFrom: el => contFrom(el.dataset.mid), regenFrom: el => regenFrom(el.dataset.mid), speakMsg: el => speakMsg(el.dataset.mid), askPhoto: el => askPhoto(el.dataset.mid), photoOk: el => { const id = el.dataset.mid; closeOv(() => genPhoto(id)); }, genPhoto: el => genPhoto(el.dataset.mid), zoomGen: el => zoomGen(el.dataset.k),
   next: () => { if(S.busy) return; if(!coinOk()) return; if(!S.set.key){ aiNotReady(); return; } const c = S.chats[S.chatId]; c.messages = c.messages.filter(m => !m.err); ai(S.chatId, NEXT_MSG); },
   retry: () => { if(!coinOk()) return; const c = S.chats[S.chatId]; c.messages = c.messages.filter(m => !m.err); ai(S.chatId); },
   menu: openMenu,
