@@ -1002,7 +1002,7 @@ async function scenePrompt(s, c, m, hasRef){
     + (rMaster ? 'OWNER MASTER RULES (written by the app owner, highest priority: obey every line exactly. They override your own defaults, style choices, the wording of the message and any other rule. If anything conflicts, the owner rules always win): ' + rMaster + ' ' : '')
     + (rStory ? 'THIS STORY\'S OWNER RULES (about this character and its world; obey exactly; if they conflict with any other rule, these win): ' + rStory + ' ' : '')
     + (rYes || rNo ? 'OWNER RULES (follow them strictly and write them into the visual description in positive wording. If anything conflicts, these owner rules win): ' + (rYes ? 'MUST be shown or done: ' + rYes + ' ' : '') + (rNo ? 'MUST NOT be shown or done: ' + rNo + ' ' : '') : '')
-    + 'If two instructions above conflict, the later one wins. The only fixed limit that the owner rules cannot override: no nudity and sexual content. Write the image prompt in English (the story itself is in Hinglish) and output ONLY the prompt.';
+    + 'If two instructions above conflict, the later one wins. The only fixed limit that the owner rules cannot override:  nudity and sexual content. Write the image prompt in Hinglish (the story itself is in Hinglish) and output ONLY the prompt.';
   const sp = splitNarr(m.t);
   const user = 'STORY: ' + cleanTxt(s.title, 80) + ' (' + cleanTxt(s.genre, 40) + ')\nPREMISE: ' + cleanTxt(s.premise, 450)
     + '\nMAIN CHARACTER: ' + cleanTxt(s.hero, 60) + (s.gender ? ' (' + s.gender + ')' : '') + ' - ' + cleanTxt(s.persona, 450)
